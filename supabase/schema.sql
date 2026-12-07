@@ -16,8 +16,11 @@ alter table public.members enable row level security;
 alter table public.penalties enable row level security;
 alter table public.assignments enable row level security;
 alter table public.ledger enable row level security;
-do $$ declare t text; begin
+do $ declare t text; p record; begin
  foreach t in array array['teams','members','penalties','assignments','ledger'] loop
+  for p in select policyname from pg_policies where schemaname='public' and tablename=t loop
+   execute format('drop policy %I on public.%I',p.policyname,t);
+  end loop;
   execute format('drop policy if exists "public read %1$s" on public.%1$I',t);
   execute format('create policy "public read %1$s" on public.%1$I for select to anon, authenticated using (true)',t);
   execute format('drop policy if exists "no direct writes %1$s" on public.%1$I',t);
@@ -51,6 +54,7 @@ begin
  when 'assignment_update' then update public.assignments set status=p_payload->>'status',description=p_payload->>'description' where id=(p_payload->>'id')::uuid returning id into rid;
  when 'assignment_delete' then delete from public.assignments where id=(p_payload->>'id')::uuid returning id into rid;
  when 'ledger_add' then insert into public.ledger(description,amount) values (p_payload->>'description',(p_payload->>'amount')::numeric) returning id into rid;
+ when 'ledger_update' then update public.ledger set description=p_payload->>'description',amount=(p_payload->>'amount')::numeric where id=(p_payload->>'id')::uuid returning id into rid;
  when 'ledger_delete' then delete from public.ledger where id=(p_payload->>'id')::uuid returning id into rid;
  else raise exception 'Unbekannte Aktion';
  end case;
