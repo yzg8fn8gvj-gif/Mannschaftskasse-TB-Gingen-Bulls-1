@@ -18,7 +18,7 @@ alter table public.assignments enable row level security;
 alter table public.ledger enable row level security;
 grant select on public.teams, public.members, public.penalties, public.assignments, public.ledger to anon, authenticated;
 revoke insert, update, delete on public.teams, public.members, public.penalties, public.assignments, public.ledger from anon, authenticated;
-do $ declare t text; p record; begin
+do $policies$ declare t text; p record; begin
  foreach t in array array['teams','members','penalties','assignments','ledger'] loop
   for p in select policyname from pg_policies where schemaname='public' and tablename=t loop
    execute format('drop policy %I on public.%I',p.policyname,t);
@@ -28,7 +28,7 @@ do $ declare t text; p record; begin
   execute format('drop policy if exists "no direct writes %1$s" on public.%1$I',t);
   execute format('create policy "no direct writes %1$s" on public.%1$I for all to anon, authenticated using (false) with check (false)',t);
  end loop;
-end $$;
+end $policies$;
 create or replace function public.admin_login(p_code text) returns text
 language plpgsql security definer set search_path=public, extensions as $$
 declare h text; tok text;
