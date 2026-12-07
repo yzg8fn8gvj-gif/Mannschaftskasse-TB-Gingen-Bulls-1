@@ -83,3 +83,39 @@ where not exists(select 1 from public.penalties where name='Mäxle');
 
 -- Admin-Code setzen: unten DEINEN EIGENEN LANGEN CODE einsetzen und das SQL einmal ausführen.
 -- insert into public.admin_config(id,code_hash) values(true,crypt('HIER-EINEN-LANGEN-ZUFAELLIGEN-CODE-EINSETZEN',gen_salt('bf'))) on conflict(id) do update set code_hash=excluded.code_hash;
+
+
+-- Erweiterung: Menge und separates Strafdatum pro Zuweisung
+alter table public.assignments add column if not exists quantity integer not null default 1 check(quantity >= 1);
+alter table public.assignments add column if not exists unit_amount numeric(10,2);
+alter table public.assignments add column if not exists occurred_on date not null default current_date;
+update public.assignments set unit_amount=amount where unit_amount is null and penalty_type='money';
+create or replace function public.admin_action(p_token text,p_action text,p_payload jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path=public, extensions as $$
+declare rid uuid; r jsonb; mid uuid; pid uuid; q integer; ua numeric(10,2);
+begin
+ if not exists(select 1 from public.admin_sessions where token_hash=encode(digest(p_token,'sha256'),'hex') and expires_at>now()) then raise exception 'Admin-Sitzung abgelaufen'; end if;
+ case p_action
+ when 'member_add' then insert into public.members(name) values (trim(p_payload->>'name')) returning id into rid;
+ when 'member_update' then update public.members set name=trim(p_payload->>'name') where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'member_delete' then delete from public.members where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'penalty_add' then insert into public.penalties(name,kind,amount,goods_label) values (p_payload->>'name',p_payload->>'kind',nullif(p_payload->>'amount','')::numeric,nullif(p_payload->>'goods_label','')) returning id into rid;
+ when 'penalty_update' then update public.penalties set name=p_payload->>'name',kind=p_payload->>'kind',amount=nullif(p_payload->>'amount','')::numeric,goods_label=nullif(p_payload->>'goods_label','') where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'penalty_delete' then delete from public.penalties where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'assignment_add' then
+   q:=greatest(1,coalesce(nullif(p_payload->>'quantity','')::integer,1));
+   ua:=nullif(p_payload->>'unit_amount','')::numeric;
+   insert into public.assignments(member_id,penalty_id,description,penalty_type,amount,unit_amount,goods_label,status,quantity,occurred_on)
+   values ((p_payload->>'member_id')::uuid,(p_payload->>'penalty_id')::uuid,p_payload->>'description',p_payload->>'penalty_type',case when p_payload->>'penalty_type'='money' then ua*q else null end,ua,nullif(p_payload->>'goods_label',''),'open',q,coalesce(nullif(p_payload->>'occurred_on','')::date,current_date)) returning id into rid;
+ when 'assignment_update' then
+   q:=greatest(1,coalesce(nullif(p_payload->>'quantity','')::integer,1));
+   update public.assignments set status=p_payload->>'status',description=p_payload->>'description',quantity=q,occurred_on=coalesce(nullif(p_payload->>'occurred_on','')::date,occurred_on),amount=case when penalty_type='money' then coalesce(unit_amount,amount/nullif(quantity,0))*q else amount end where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'assignment_delete' then delete from public.assignments where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'ledger_add' then insert into public.ledger(description,amount) values (p_payload->>'description',(p_payload->>'amount')::numeric) returning id into rid;
+ when 'ledger_update' then update public.ledger set description=p_payload->>'description',amount=(p_payload->>'amount')::numeric where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'ledger_delete' then delete from public.ledger where id=(p_payload->>'id')::uuid returning id into rid;
+ else raise exception 'Unbekannte Aktion';
+ end case;
+ if rid is null then raise exception 'Eintrag nicht gefunden oder Änderung fehlgeschlagen'; end if;
+ return jsonb_build_object('id',rid);
+end $$;
