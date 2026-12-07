@@ -1,85 +1,65 @@
--- Mannschaftskasse TB Gingen Bulls I
--- In Supabase SQL Editor ausführen. Auth users zuerst im Dashboard anlegen, Rollen danach zuweisen.
-
+-- Public read / code-protected admin writes for TB Gingen Bulls I
 create extension if not exists pgcrypto;
-create table if not exists public.user_roles (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  role text not null check (role in ('team','admin'))
-);
-create table if not exists public.teams (
-  id uuid primary key default gen_random_uuid(),
-  name text not null default 'TB Gingen Bulls I',
-  created_at timestamptz not null default now()
-);
-create table if not exists public.members (
-  id uuid primary key default gen_random_uuid(),
-  name text not null,
-  created_at timestamptz not null default now()
-);
-create table if not exists public.penalties (
-  id uuid primary key default gen_random_uuid(),
-  name text not null,
-  kind text not null check (kind in ('money','goods')),
-  amount numeric(10,2),
-  goods_label text,
-  created_at timestamptz not null default now(),
-  check ((kind='money' and amount is not null and amount >= 0) or (kind='goods' and goods_label is not null))
-);
-create table if not exists public.assignments (
-  id uuid primary key default gen_random_uuid(),
-  member_id uuid not null references public.members(id),
-  penalty_id uuid references public.penalties(id),
-  description text not null,
-  penalty_type text not null check (penalty_type in ('money','goods')),
-  amount numeric(10,2),
-  goods_label text,
-  status text not null default 'open' check (status in ('open','done')),
-  created_at timestamptz not null default now()
-);
-create table if not exists public.ledger (
-  id uuid primary key default gen_random_uuid(),
-  description text not null,
-  amount numeric(10,2) not null,
-  created_at timestamptz not null default now()
-);
-
-insert into public.teams(name) select 'TB Gingen Bulls I'
-where not exists (select 1 from public.teams);
-
-alter table public.user_roles enable row level security;
+create table if not exists public.admin_config (id boolean primary key default true check(id), code_hash text not null);
+create table if not exists public.admin_sessions (token_hash text primary key, expires_at timestamptz not null);
+create table if not exists public.teams (id uuid primary key default gen_random_uuid(), name text not null default 'TB Gingen Bulls I', created_at timestamptz not null default now());
+create table if not exists public.members (id uuid primary key default gen_random_uuid(), name text not null, created_at timestamptz not null default now());
+create table if not exists public.penalties (id uuid primary key default gen_random_uuid(), name text not null, kind text not null check(kind in ('money','goods')), amount numeric(10,2), goods_label text, created_at timestamptz not null default now(), check ((kind='money' and amount is not null and amount>=0) or (kind='goods' and goods_label is not null)));
+create table if not exists public.assignments (id uuid primary key default gen_random_uuid(), member_id uuid not null references public.members(id), penalty_id uuid references public.penalties(id), description text not null, penalty_type text not null check(penalty_type in ('money','goods')), amount numeric(10,2), goods_label text, status text not null default 'open' check(status in ('open','done')), created_at timestamptz not null default now());
+create table if not exists public.ledger (id uuid primary key default gen_random_uuid(), description text not null, amount numeric(10,2) not null, created_at timestamptz not null default now());
+insert into public.teams(name) select 'TB Gingen Bulls I' where not exists(select 1 from public.teams);
+alter table public.admin_config enable row level security;
+alter table public.admin_sessions enable row level security;
+revoke all on public.admin_config, public.admin_sessions from anon, authenticated;
 alter table public.teams enable row level security;
 alter table public.members enable row level security;
 alter table public.penalties enable row level security;
 alter table public.assignments enable row level security;
 alter table public.ledger enable row level security;
-
-create or replace function public.is_admin()
-returns boolean language sql stable security definer set search_path=public
-as $$ select exists(select 1 from public.user_roles where user_id=auth.uid() and role='admin'); $$;
-
--- Alle angemeldeten Team-Mitglieder dürfen lesen, nur Admins schreiben.
-drop policy if exists "roles own read" on public.user_roles;
-create policy "roles own read" on public.user_roles for select to authenticated using (user_id=auth.uid());
 do $$ declare t text; begin
  foreach t in array array['teams','members','penalties','assignments','ledger'] loop
-  execute format('drop policy if exists "authenticated read %1$s" on public.%1$I',t);
-  execute format('create policy "authenticated read %1$s" on public.%1$I for select to authenticated using (exists(select 1 from public.user_roles where user_id=auth.uid()))',t);
-  execute format('drop policy if exists "admins insert %1$s" on public.%1$I',t);
-  execute format('create policy "admins insert %1$s" on public.%1$I for insert to authenticated with check (public.is_admin())',t);
-  execute format('drop policy if exists "admins update %1$s" on public.%1$I',t);
-  execute format('create policy "admins update %1$s" on public.%1$I for update to authenticated using (public.is_admin()) with check (public.is_admin())',t);
-  execute format('drop policy if exists "admins delete %1$s" on public.%1$I',t);
-  execute format('create policy "admins delete %1$s" on public.%1$I for delete to authenticated using (public.is_admin())',t);
+  execute format('drop policy if exists "public read %1$s" on public.%1$I',t);
+  execute format('create policy "public read %1$s" on public.%1$I for select to anon, authenticated using (true)',t);
+  execute format('drop policy if exists "no direct writes %1$s" on public.%1$I',t);
+  execute format('create policy "no direct writes %1$s" on public.%1$I for all to anon, authenticated using (false) with check (false)',t);
  end loop;
 end $$;
-
--- Beispiel-Strafenkatalog (einmalig)
-insert into public.penalties(name,kind,amount) values
- ('Bogey gestellt','money',1.00),
- ('Trikot vergessen','money',2.00),
- ('Darts vergessen','money',2.00),
- ('Fluchen am Board','money',1.00),
- ('D1 nicht mit dem ersten Dart gecheckt','money',0.50)
-on conflict do nothing;
-insert into public.penalties(name,kind,goods_label) values ('Mäxle','goods','1 Kasten Bier')
-on conflict do nothing;
+create or replace function public.admin_login(p_code text) returns text
+language plpgsql security definer set search_path=public, extensions as $$
+declare h text; tok text;
+begin
+ select code_hash into h from public.admin_config where id=true;
+ if h is null or crypt(p_code,h)<>h then raise exception 'Ungültiger Admin-Code'; end if;
+ tok:=replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-','');
+ insert into public.admin_sessions(token_hash,expires_at) values (encode(digest(tok,'sha256'),'hex'),now()+interval '8 hours');
+ return tok;
+end $$;
+create or replace function public.admin_action(p_token text,p_action text,p_payload jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path=public, extensions as $$
+declare rid uuid; r jsonb; mid uuid; pid uuid;
+begin
+ if not exists(select 1 from public.admin_sessions where token_hash=encode(digest(p_token,'sha256'),'hex') and expires_at>now()) then raise exception 'Admin-Sitzung abgelaufen'; end if;
+ case p_action
+ when 'member_add' then insert into public.members(name) values (trim(p_payload->>'name')) returning id into rid;
+ when 'member_update' then update public.members set name=trim(p_payload->>'name') where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'member_delete' then delete from public.members where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'penalty_add' then insert into public.penalties(name,kind,amount,goods_label) values (p_payload->>'name',p_payload->>'kind',nullif(p_payload->>'amount','')::numeric,nullif(p_payload->>'goods_label','')) returning id into rid;
+ when 'penalty_update' then update public.penalties set name=p_payload->>'name',kind=p_payload->>'kind',amount=nullif(p_payload->>'amount','')::numeric,goods_label=nullif(p_payload->>'goods_label','') where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'penalty_delete' then delete from public.penalties where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'assignment_add' then insert into public.assignments(member_id,penalty_id,description,penalty_type,amount,goods_label,status)
+ values ((p_payload->>'member_id')::uuid,(p_payload->>'penalty_id')::uuid,p_payload->>'description',p_payload->>'penalty_type',nullif(p_payload->>'amount','')::numeric,nullif(p_payload->>'goods_label',''),'open') returning id into rid;
+ when 'assignment_update' then update public.assignments set status=p_payload->>'status',description=p_payload->>'description' where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'assignment_delete' then delete from public.assignments where id=(p_payload->>'id')::uuid returning id into rid;
+ when 'ledger_add' then insert into public.ledger(description,amount) values (p_payload->>'description',(p_payload->>'amount')::numeric) returning id into rid;
+ when 'ledger_delete' then delete from public.ledger where id=(p_payload->>'id')::uuid returning id into rid;
+ else raise exception 'Unbekannte Aktion';
+ end case;
+ if rid is null then raise exception 'Eintrag nicht gefunden oder Änderung fehlgeschlagen'; end if;
+ return jsonb_build_object('id',rid);
+end $$;
+revoke all on function public.admin_login(text) from public;
+revoke all on function public.admin_action(text,text,jsonb) from public;
+grant execute on function public.admin_login(text) to anon, authenticated;
+grant execute on function public.admin_action(text,text,jsonb) to anon, authenticated;
+-- Admin-Code setzen: unten DEINEN EIGENEN LANGEN CODE einsetzen und das SQL einmal ausführen.
+-- insert into public.admin_config(id,code_hash) values(true,crypt('HIER-EINEN-LANGEN-ZUFAELLIGEN-CODE-EINSETZEN',gen_salt('bf'))) on conflict(id) do update set code_hash=excluded.code_hash;
