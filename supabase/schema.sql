@@ -67,5 +67,19 @@ revoke all on function public.admin_login(text) from public;
 revoke all on function public.admin_action(text,text,jsonb) from public;
 grant execute on function public.admin_login(text) to anon, authenticated;
 grant execute on function public.admin_action(text,text,jsonb) to anon, authenticated;
+-- Standard-Strafenkatalog beim ersten Einrichten ergänzen.
+insert into public.penalties(name,kind,amount)
+select v.name,'money',v.amount from (values
+ ('Bogey gestellt',1.00::numeric),
+ ('Trikot vergessen',2.00::numeric),
+ ('Darts vergessen',2.00::numeric),
+ ('Fluchen am Board',1.00::numeric),
+ ('D1 nicht mit dem ersten Dart gecheckt',0.50::numeric)
+) as v(name,amount)
+where not exists(select 1 from public.penalties p where p.name=v.name);
+insert into public.penalties(name,kind,goods_label)
+select 'Mäxle','goods','1 Kasten Bier'
+where not exists(select 1 from public.penalties where name='Mäxle');
+
 -- Admin-Code setzen: unten DEINEN EIGENEN LANGEN CODE einsetzen und das SQL einmal ausführen.
 -- insert into public.admin_config(id,code_hash) values(true,crypt('HIER-EINEN-LANGEN-ZUFAELLIGEN-CODE-EINSETZEN',gen_salt('bf'))) on conflict(id) do update set code_hash=excluded.code_hash;
