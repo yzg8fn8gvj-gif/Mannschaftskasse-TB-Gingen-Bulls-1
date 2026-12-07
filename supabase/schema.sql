@@ -16,6 +16,8 @@ alter table public.members enable row level security;
 alter table public.penalties enable row level security;
 alter table public.assignments enable row level security;
 alter table public.ledger enable row level security;
+grant select on public.teams, public.members, public.penalties, public.assignments, public.ledger to anon, authenticated;
+revoke insert, update, delete on public.teams, public.members, public.penalties, public.assignments, public.ledger from anon, authenticated;
 do $ declare t text; p record; begin
  foreach t in array array['teams','members','penalties','assignments','ledger'] loop
   for p in select policyname from pg_policies where schemaname='public' and tablename=t loop
